@@ -187,6 +187,16 @@ class PitchDrumMatrix {
      * @param {Activity} activity - The activity instance.
      */
     init(activity) {
+        // Running the project again reuses the open window, so end any playback of the old grid
+        // here. Don't call synth.stop(): other mice may be waiting on the transport it stops.
+        if (this._playing) {
+            this._playing = false;
+            this._playRun += 1;
+            this.widgetWindow.timerManager.clearAll();
+            this._setPlayButtonIcon("play");
+            this._resetRowHighlights();
+        }
+
         /**
          * The activity associated with the PitchDrumMatrix.
          *

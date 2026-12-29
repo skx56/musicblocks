@@ -28,6 +28,7 @@ global.PitchDrumMatrixPlayback = require("../PitchDrumMatrixPlayback.js");
 global.PitchDrumMatrixSave = require("../PitchDrumMatrixSave.js");
 const PitchDrumMatrix = require("../pitchdrummatrix.js");
 global.PitchDrumMatrix = PitchDrumMatrix;
+const ManagedTimer = require("../../utils/ManagedTimer.js");
 
 // The real jsdom document, for the DOM suite at the end.
 const jsdomDocument = global.document;
@@ -1299,7 +1300,7 @@ describe("PitchDrumMatrix with a real DOM", () => {
             destroy() {},
             addButton: () => jsdomDocument.createElement("div"),
             getWidgetBody: () => body,
-            timerManager: { setTimeout: (callback, delay) => setTimeout(callback, delay) }
+            timerManager: new ManagedTimer()
         };
         window.widgetWindows = { windowFor: () => widgetWindow };
         const activity = {
@@ -1536,6 +1537,112 @@ describe("PitchDrumMatrix with a real DOM", () => {
             expect(pdm._playing).toBe(false);
             expect(activity.logo.synth.trigger).not.toHaveBeenCalled();
             labels(pdm).forEach(cell => expect(cell.style.backgroundColor).toBe(labelColor));
+        });
+    });
+
+    describe("running the project again", () => {
+        const allRows = [
+            ["C", 20],
+            ["D", 21],
+            ["E", 22]
+        ];
+
+        // What the Pitch Drum block does when the project runs again with the window open.
+        const runAgain = (pdm, activity, rows = allRows) => {
+            pdm.rowLabels = rows.map(([label]) => label);
+            pdm.rowArgs = rows.map(() => 4);
+            pdm.drums = ["kick drum"];
+            pdm.clearBlocks();
+            rows.forEach(([, blk]) => pdm.addRowBlock(blk));
+            pdm.addColBlock(30);
+            // The real WidgetWindow.clear() empties the body.
+            widgetWindow.getWidgetBody().textContent = "";
+            pdm.init(activity);
+            pdm.makeClickable();
+        };
+
+        const playing = () => {
+            jest.useFakeTimers();
+            const built = threeRows();
+            click(0, 0);
+            click(1, 0);
+            click(2, 0);
+            // Let the clicks' own previews finish first.
+            jest.advanceTimersByTime(500);
+            built.pdm.playButton.onclick();
+            jest.advanceTimersByTime(100);
+            built.activity.logo.synth.trigger.mockClear();
+            return built;
+        };
+
+        // Every note played except the drums, which are all triggered as C2.
+        const pitches = activity =>
+            activity.logo.synth.trigger.mock.calls
+                .map(call => call[1])
+                .filter(note => note !== "C2");
+
+        test("during playback, the next Play click plays the new grid once through", () => {
+            const { pdm, activity } = playing();
+
+            runAgain(pdm, activity);
+            expect(pdm._playing).toBe(false);
+
+            pdm.playButton.onclick();
+            expect(pdm._playing).toBe(true);
+            expect(pdm.playButton.getAttribute("aria-label")).toBe("Stop");
+
+            // The old run would have ended this one 2.9 seconds in.
+            jest.advanceTimersByTime(2950);
+            expect(pdm._playing).toBe(true);
+            jest.advanceTimersByTime(100);
+            expect(pdm._playing).toBe(false);
+            expect(pdm.playButton.getAttribute("aria-label")).toBe("Play");
+            expect(pitches(activity)).toEqual(["C4", "D4", "E4"]);
+        });
+
+        test("with fewer rows during playback, the old rows don't play or throw", () => {
+            const { pdm, activity } = playing();
+
+            runAgain(pdm, activity, [["E", 22]]);
+
+            expect(() => jest.advanceTimersByTime(4000)).not.toThrow();
+            expect(activity.logo.synth.trigger).not.toHaveBeenCalled();
+            labels(pdm).forEach(cell => expect(cell.style.backgroundColor).toBe(labelColor));
+        });
+
+        test("during playback, cancels its timers but not the project's transport", () => {
+            const { pdm, activity } = playing();
+            const oldButton = pdm.playButton;
+            activity.logo.synth.stop.mockClear();
+
+            runAgain(pdm, activity);
+
+            expect(widgetWindow.timerManager.activeCount).toBe(0);
+            expect(activity.logo.synth.stop).not.toHaveBeenCalled();
+            // A second Pitch Drum block opens its own window, so this one can stay open.
+            expect(oldButton.getAttribute("aria-label")).toBe("Play");
+        });
+
+        test("while idle, keeps the mapping and a preview that is still sounding", () => {
+            jest.useFakeTimers();
+            const { pdm, activity } = threeRows();
+            click(1, 0);
+            const run = pdm._playRun;
+
+            runAgain(pdm, activity);
+
+            expect(pdm._playing).toBe(false);
+            expect(pdm._playRun).toBe(run);
+            expect(jsdomDocument.getElementById("1,0").style.backgroundColor).toBe("black");
+            jest.advanceTimersByTime(500);
+            expect(activity.logo.synth.trigger).toHaveBeenLastCalledWith(
+                0,
+                "C2",
+                0.125,
+                "kick drum",
+                null,
+                null
+            );
         });
     });
 
